@@ -106,7 +106,7 @@ if __name__ == "__main__":
     parser.add_argument("--input", required=True, type=Path, help="Input parquet file")
     parser.add_argument("--output-all", required=True, type=Path, help="Output all YoY changes")
     parser.add_argument("--output-flagged", required=True, type=Path, help="Output flagged anomalies")
-    parser.add_argument("--min-pct", type=float, default=20.0, help="Min % change to flag (default 20)")
+    parser.add_argument("--min-pct", type=float, default=20.0, help="Min %% change to flag (default 20)")
     parser.add_argument("--min-amount", type=float, default=50e6, help="Min amount change to flag (default 50M)")
 
     args = parser.parse_args()
