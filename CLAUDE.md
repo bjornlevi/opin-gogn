@@ -49,6 +49,14 @@ make anomalies            # Rebuild anomaly detection for both sources
 - Resolution rule (in `resolve_fjarmal_year()` in app.py): ríkisreikningur → else latest fjármálaáætlun, overridden by latest fjárlög version, plus fjáraukalög appropriation changes (latest version per mál, summed)
 - Status: `make rikisfjarmal-pipeline`
 
+**Fylgirit fjárlaga (fjárheimildir per ríkisaðili/viðfang)** (✓ Mostly automated):
+- Feeds `/opinber-fjarmal/fjarheimildir` (fjárlög vs frumvarp vs reikningur per liður, with viðföng and raw values per document)
+- PDF URLs listed in `reference/rikisfjarmal/fylgirit_heimildir.csv` (ar, utgafa=fjarlog|frumvarp); add each new fylgirit by hand (stjornarradid.is `fjarlog-fyrir-arid-ÁÁÁÁ/skjol-og-gogn/`)
+- Script: `scripts/fylgirit.py` parses the 5-column multi-year table (e.g. Reikningur 2024 · Fjárlög 2025 · Fjárlög 2026 · Áætlun 2027 · Áætlun 2028) with `pdftotext -layout`; values are assigned to columns by position because older PDFs leave zeros blank
+- Output `reference/rikisfjarmal/fylgirit.parquet` is committed; column `lykill` links a liður across years when its number or name changes (union-find on málaflokkur+heiti / málaflokkur+númer)
+- Known gaps: no fylgirit found for 2022 or approved 2021; frumvarp 2025 (and part of 2024) can't be parsed and are skipped
+- Status: `make fylgirit-pipeline` (also run by `make rikisfjarmal-pipeline`)
+
 ### Production
 ```bash
 gunicorn wsgi:app          # WSGI entry point for production deployment

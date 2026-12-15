@@ -18,7 +18,8 @@ TO        ?=
 .PHONY: web dev install pipeline anomalies \
         rikid-pipeline rikid-anomalies \
         reykjavik-pipeline reykjavik-anomalies \
-        rikisreikningur-pipeline municipality-pipeline rikisfjarmal-pipeline
+        rikisreikningur-pipeline municipality-pipeline rikisfjarmal-pipeline \
+        fylgirit-pipeline
 
 # ── Web ──────────────────────────────────────────────────────────────────────
 
@@ -153,6 +154,14 @@ municipality-pipeline:
 rikisfjarmal-pipeline:
 	@command -v pdftotext >/dev/null || { echo "⚠ pdftotext vantar (poppler-utils)"; exit 1; }
 	$(PYTHON) $(SCRIPTS)/rikisfjarmal.py
+	$(MAKE) fylgirit-pipeline
+
+# Fjárveitingar eftir ríkisaðilum og viðföngum úr fylgiritum fjárlaga og
+# fjárlagafrumvarpa (PDF, slóðir í reference/rikisfjarmal/fylgirit_heimildir.csv).
+# Úttak: reference/rikisfjarmal/fylgirit.parquet (vistað í git).
+fylgirit-pipeline:
+	@command -v pdftotext >/dev/null || { echo "⚠ pdftotext vantar (poppler-utils)"; exit 1; }
+	$(PYTHON) $(SCRIPTS)/fylgirit.py
 
 # ── Anomalies (rebuild for both) ──────────────────────────────────────────────
 

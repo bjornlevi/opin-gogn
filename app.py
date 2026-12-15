@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import duckdb
-from flask import Flask, render_template, request, url_for, redirect, Response
+from flask import Flask, abort, render_template, request, url_for, redirect, Response
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -62,6 +62,18 @@ MUNICIPAL_ACCOUNTS = BASE_DIR / "static/municipal_accounts.json"
 # `make rikisfjarmal-pipeline` (scripts/rikisfjarmal.py).
 FJARMAL_HEILDARTOLUR = BASE_DIR / "reference/rikisfjarmal/heildartolur.csv"
 FJARMAL_VLF = BASE_DIR / "reference/rikisfjarmal/vlf.csv"
+# Fjárveitingar eftir ríkisaðilum og viðföngum úr fylgiritum fjárlaga og
+# fjárlagafrumvarpa (m.kr., verðlag hvers árs). Búið til með
+# `make fylgirit-pipeline` (scripts/fylgirit.py).
+FYLGIRIT = BASE_DIR / "reference/rikisfjarmal/fylgirit.parquet"
+FYLGIRIT_HEIMILDIR = BASE_DIR / "reference/rikisfjarmal/fylgirit_heimildir.csv"
+
+# Vísitala neysluverðs, ársmeðaltöl. Heimild: Hagstofa Íslands, VIS01000.
+# 2026 er meðaltal janúar–nóvember; uppfæra þegar árið liggur fyrir.
+VISITALA_NEYSLUVERDS = {
+    2015: 428.0, 2016: 435.3, 2017: 443.0, 2018: 454.8, 2019: 468.6, 2020: 481.9,
+    2021: 503.3, 2022: 545.1, 2023: 592.8, 2024: 627.5, 2025: 653.1, 2026: 687.5,
+}
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -201,6 +213,116 @@ def load_fjarmal_throun(heildartolur: Path = FJARMAL_HEILDARTOLUR,
         r["heimild_slod"] = r["notad"][0]["slod"] or None
         r["handvirkt"] = any((d["skjal"] or "").endswith("(handvirkt)") for d in r["notad"])
     return rows, docs_by_year
+
+
+FJARHEIMILD_DALKAR = ("fjarlog", "frumvarp", "reikningur", "aaetlun")
+
+
+def load_fjarheimildir(path: Path = FYLGIRIT) -> duckdb.DuckDBPyConnection | None:
+    """Tengja fylgiritagögn og velja eitt skjal fyrir hvern (lið, dálk, ár).
+
+    Liður er auðkenndur með `lykill` úr pípunni (sem `lkey`): „málaflokkur|heiti“
+    úr nýjasta skjali, og tengir saman ár þótt númer breytist við tilfærslur milli
+    ráðuneyta (02-236 → 17-550 Rannsóknasjóður) eða heiti breytist.
+    Val skjals: fyrir fjárlög ársins Y gildir fylgirit samþykktra fjárlaga Y; annars
+    nýjasta skjal sem hefur dálkinn (t.d. „Fjárlög Y“ í frumvarpi Y+1). Reikningur
+    kemur úr nýjasta skjali (samræmdur að nýjustu skipan). Viðföng eru alltaf tekin
+    úr sama skjali og liðurinn svo ekkert tvítelst.
+
+    Sýnir: `lidir` (lkey, dalkur, ar, upphaed, skjal_ar, utgafa), `vidfong`
+    (sama + vidfang, vidfang_heiti) og `lysing` (nýjustu heiti og númer per lkey).
+    """
+    if not path.exists():
+        return None
+    con = duckdb.connect()
+    dalkar = ", ".join(f"'{d}'" for d in FJARHEIMILD_DALKAR)
+    con.execute(f"""
+        CREATE VIEW f AS
+        SELECT *, lykill AS lkey
+        FROM read_parquet('{safe_path(path)}') WHERE dalkur IN ({dalkar})
+    """)
+    con.execute("""
+        CREATE TABLE val AS
+        SELECT lkey, dalkur, ar, skjal_ar, utgafa FROM (
+            SELECT lkey, dalkur, ar, skjal_ar, utgafa,
+                   row_number() OVER (
+                       PARTITION BY lkey, dalkur, ar
+                       ORDER BY (utgafa = 'fjarlog' AND skjal_ar = ar) DESC,
+                                skjal_ar DESC, (utgafa = 'fjarlog') DESC) AS rn
+            FROM (SELECT DISTINCT lkey, dalkur, ar, skjal_ar, utgafa FROM f)
+        ) WHERE rn = 1
+    """)
+    con.execute("""
+        CREATE VIEW vidfong AS
+        SELECT f.lkey, f.dalkur, f.ar, f.skjal_ar, f.utgafa, f.vidfang, f.vidfang_heiti, f.upphaed
+        FROM f JOIN val USING (lkey, dalkur, ar, skjal_ar, utgafa)
+    """)
+    con.execute("""
+        CREATE TABLE lidir AS
+        SELECT lkey, dalkur, ar, any_value(skjal_ar) AS skjal_ar, any_value(utgafa) AS utgafa,
+               SUM(upphaed) AS upphaed
+        FROM vidfong GROUP BY lkey, dalkur, ar
+    """)
+    con.execute("""
+        CREATE TABLE lysing AS
+        SELECT lkey,
+               arg_max(malefnasvid, skjal_ar * 2 + (utgafa = 'fjarlog')::INT) AS malefnasvid,
+               arg_max(malefnasvid_heiti, skjal_ar * 2 + (utgafa = 'fjarlog')::INT) AS malefnasvid_heiti,
+               arg_max(malaflokkur, skjal_ar * 2 + (utgafa = 'fjarlog')::INT) AS malaflokkur,
+               arg_max(malaflokkur_heiti, skjal_ar * 2 + (utgafa = 'fjarlog')::INT) AS malaflokkur_heiti,
+               arg_max(lidur, skjal_ar * 2 + (utgafa = 'fjarlog')::INT) AS lidur,
+               arg_max(lidur_heiti, skjal_ar * 2 + (utgafa = 'fjarlog')::INT) AS lidur_heiti,
+               max(skjal_ar) AS sidasta_skjal
+        FROM f GROUP BY lkey
+    """)
+    return con
+
+
+def load_fylgirit_heimildir(path: Path = FYLGIRIT_HEIMILDIR) -> dict[tuple[int, str], dict]:
+    if not path.exists():
+        return {}
+    with path.open(encoding="utf-8") as f:
+        return {(int(r["ar"]), r["utgafa"]): r for r in csv.DictReader(f)}
+
+
+VERDVISITOLUR = {
+    "vnv": "Vísitala neysluverðs",
+    "laun": "Launavísitala",
+    "rikis": "Laun ríkisstarfsmanna",
+    "blanda": "Blanda launa og verðlags",
+}
+
+
+def _index_ratio(series: dict[int, float], year: int, base: int) -> float | None:
+    """Vísitala ársins miðað við grunnár; ár utan raðar fá næsta þekkta ár."""
+    first, last = min(series), max(series)
+    idx = series.get(max(first, min(year, last)))
+    base_idx = series.get(max(first, min(base, last)))
+    if not idx or not base_idx:
+        return None
+    return idx / base_idx
+
+
+def deflator(year: int, base: int, kind: str, laun_hlutfall: float = 0.5) -> float:
+    """Margfaldari sem færir krónur ársins `year` á verðlag `base`.
+
+    kind: "vnv" (vísitala neysluverðs), "laun" (launavísitala), "rikis"
+    (vísitala launa ríkisstarfsmanna) eða "blanda": vegið meðaltal þar sem
+    `laun_hlutfall` af kostnaðinum fylgir launavísitölu og afgangurinn vísitölu
+    neysluverðs (svipað og verðlags- og launabætur í fjárlögum). Ár utan
+    vísitöluraðar (t.d. frumvarpsár) fá vísitölu síðasta þekkta árs.
+    """
+    if kind == "blanda":
+        lv = _index_ratio(LAUNAVISITALA, year, base)
+        cp = _index_ratio(VISITALA_NEYSLUVERDS, year, base)
+        if lv is None or cp is None:
+            return 1.0
+        ratio = laun_hlutfall * lv + (1 - laun_hlutfall) * cp
+    else:
+        series = {"vnv": VISITALA_NEYSLUVERDS, "laun": LAUNAVISITALA,
+                  "rikis": LAUNAVISITALA_RIKIS}.get(kind)
+        ratio = _index_ratio(series, year, base) if series else None
+    return 1 / ratio if ratio else 1.0
 
 
 def safe_path(p: Path) -> str:
@@ -543,11 +665,19 @@ MIDST_MAELINGAR = {
     "netto": ("Nettó (gjöld að frádregnum tekjum)", "SUM(raun)"),
 }
 
-# Launavísitala, ársmeðaltöl. Heimild: Hagstofa Íslands, LAU04200.
+# Launavísitala, ársmeðaltöl. Heimild: Hagstofa Íslands, LAU04200 (2026:
+# meðaltal janúar–október úr LAU04000; uppfæra þegar árið liggur fyrir).
 LAUNAVISITALA = {
     2014: 483.5, 2015: 518.2, 2016: 577.1, 2017: 616.6, 2018: 656.4,
     2019: 688.5, 2020: 732.0, 2021: 792.7, 2022: 858.4, 2023: 942.4,
-    2024: 1004.6, 2025: 1084.0,
+    2024: 1004.6, 2025: 1084.0, 2026: 1147.7,
+}
+
+# Vísitala launa ríkisstarfsmanna (launavísitala, OPI_R), ársmeðaltöl.
+# Heimild: Hagstofa Íslands, LAU04003 (2026: meðaltal janúar–ágúst).
+LAUNAVISITALA_RIKIS = {
+    2015: 76.0, 2016: 85.8, 2017: 91.7, 2018: 97.5, 2019: 100.8, 2020: 107.1,
+    2021: 118.7, 2022: 127.1, 2023: 137.3, 2024: 145.0, 2025: 159.0, 2026: 168.9,
 }
 
 
@@ -3603,6 +3733,234 @@ def create_app() -> Flask:
             chart_tekjur_vlf=[round(r["tekjur_vlf"] * 100, 2) for r in rows],
             chart_afkoma_vlf=[round(r["afkoma"] / r["vlf"] * 100, 2) for r in rows],
             chart_plan=[r["aaetlun"] for r in rows],
+        )
+
+    @app.route("/opinber-fjarmal/fjarheimildir")
+    def fjarheimildir():
+        con = load_fjarheimildir()
+        if con is None:
+            return render_template(
+                "fjarheimildir.html", source="opinber", data_loaded=False,
+                error="Fylgiritagögn vantar. Keyrið `make fylgirit-pipeline`.",
+            )
+        msv = request.args.get("msv", "").strip()
+        mfl = request.args.get("mfl", "").strip()
+        q = request.args.get("q", "").strip()
+        lkey = request.args.get("lidur", "").strip()
+        visitala = request.args.get("visitala", "")
+        if request.args.get("verdlag") == "fast":  # eldri slóðir
+            visitala = visitala or "vnv"
+        if visitala not in VERDVISITOLUR:
+            visitala = ""
+        try:
+            laun_pct = min(100, max(0, int(request.args.get("laun", 50))))
+        except ValueError:
+            laun_pct = 50
+        fast = bool(visitala)
+        base_year = max(VISITALA_NEYSLUVERDS)
+
+        def adj(v, y):
+            if v is None:
+                return None
+            return v * deflator(y, base_year, visitala, laun_pct / 100) if fast else v
+
+        # Dálkur hvers árs: fjárlög ef þau eru til fyrir árið, annars frumvarp.
+        fj_years = {r[0] for r in con.execute(
+            "SELECT DISTINCT ar FROM lidir WHERE dalkur = 'fjarlog'").fetchall()}
+        fr_years = {r[0] for r in con.execute(
+            "SELECT DISTINCT ar FROM lidir WHERE dalkur = 'frumvarp'").fetchall()}
+        years = list(range(min(fj_years), max(fj_years | fr_years) + 1))
+        col_type = {y: ("fjarlog" if y in fj_years else "frumvarp" if y in fr_years else None)
+                    for y in years}
+
+        msv_options = con.execute(
+            "SELECT DISTINCT malefnasvid, malefnasvid_heiti FROM lysing "
+            "WHERE malefnasvid IS NOT NULL ORDER BY 1").fetchall()
+        # Nýjasta heiti hvers málefnasviðs (heiti breytast milli ára)
+        msv_names: dict[str, str] = {}
+        for code, name in msv_options:
+            msv_names[code] = name
+        mfl_options = con.execute(
+            "SELECT DISTINCT malaflokkur, malaflokkur_heiti FROM lysing "
+            "WHERE (? = '' OR malefnasvid = ?) ORDER BY 1", [msv, msv]).fetchall()
+        mfl_names: dict[str, str] = {code: name for code, name in mfl_options}
+
+        # Fyrir lifandi endurreikning í vafranum (launahlutfall án endurhleðslu):
+        # hlutföll hverrar vísitölu miðað við grunnár og margfaldari þjónsins per ár.
+        js_years = range(2010, 2036)
+        deflate_js = {
+            "kind": visitala, "w": laun_pct / 100,
+            "server": {y: (deflator(y, base_year, visitala, laun_pct / 100) if fast else 1.0) for y in js_years},
+            **{k: {y: _index_ratio(series, y, base_year) for y in js_years}
+               for k, series in (("vnv", VISITALA_NEYSLUVERDS), ("laun", LAUNAVISITALA),
+                                 ("rikis", LAUNAVISITALA_RIKIS))},
+        }
+
+        heimildir = load_fylgirit_heimildir()
+        common = dict(deflate_js=deflate_js,
+            source="opinber", data_loaded=True, years=years, col_type=col_type,
+            msv=msv, mfl=mfl, q=q, fast=fast, base_year=base_year,
+            visitala=visitala, laun_pct=laun_pct, visitolur=VERDVISITOLUR,
+            msv_options=sorted((k, v) for k, v in msv_names.items() if k),
+            mfl_options=sorted((k, v) for k, v in mfl_names.items() if k),
+            heimildir=sorted(heimildir.values(), key=lambda h: (-int(h["ar"]), h["utgafa"])),
+        )
+
+        # ------------------------------------------------------------------
+        # Einn liður
+        # ------------------------------------------------------------------
+        if lkey:
+            meta = con.execute("SELECT * FROM lysing WHERE lkey = ?", [lkey]).fetchone()
+            if meta is None:
+                abort(404)
+            meta = dict(zip([d[0] for d in con.description], meta))
+            vals: dict[str, dict[int, tuple]] = {d: {} for d in FJARHEIMILD_DALKAR}
+            for dalkur, ar, upphaed, skjal_ar, utgafa in con.execute(
+                    "SELECT dalkur, ar, upphaed, skjal_ar, utgafa FROM lidir WHERE lkey = ?",
+                    [lkey]).fetchall():
+                vals[dalkur][ar] = (adj(upphaed, ar), skjal_ar, utgafa)
+            last_budget = max(list(vals["fjarlog"]) + list(vals["frumvarp"]), default=None)
+            all_years = sorted(set().union(*[set(v) for v in vals.values()]))
+            rows = []
+            for y in all_years:
+                fj = vals["fjarlog"].get(y, (None,))[0]
+                fr = vals["frumvarp"].get(y, (None,))[0]
+                rk = vals["reikningur"].get(y, (None,))[0]
+                aa = vals["aaetlun"].get(y, (None,))[0] if last_budget is None or y > last_budget else None
+                prev = vals["fjarlog"].get(y - 1, (None,))[0]
+                rows.append({
+                    "year": y, "frumvarp": fr, "fjarlog": fj, "reikningur": rk, "aaetlun": aa,
+                    "breyting_althingis": (fj - fr) if fj is not None and fr is not None else None,
+                    "fravik": (rk - fj) if rk is not None and fj is not None else None,
+                    "fjarlog_chg": (fj / prev - 1) if fj is not None and prev else None,
+                    "fjarlog_prev": prev,
+                    "fjarlog_skjal": vals["fjarlog"].get(y, (None, None, None))[1:],
+                })
+
+            # Viðföng: fjárlög (eða frumvarp) per ár
+            vid: dict[tuple, dict] = {}
+            for vidfang, vheiti, ar, dalkur, upphaed in con.execute(
+                    "SELECT vidfang, vidfang_heiti, ar, dalkur, upphaed FROM vidfong "
+                    "WHERE lkey = ? AND dalkur IN ('fjarlog', 'frumvarp')", [lkey]).fetchall():
+                if col_type.get(ar) != dalkur:
+                    continue
+                r = vid.setdefault(vheiti, {"vidfang": vidfang, "heiti": vheiti, "ar": {}})
+                r["vidfang"] = vidfang
+                r["ar"][ar] = adj(upphaed, ar)
+            vid_rows = sorted(vid.values(), key=lambda r: r["vidfang"])
+
+            # Hrágildi: öll skjöl × ár
+            raw: dict[tuple, dict] = {}
+            for skjal_ar, utgafa, dalkur, ar, upphaed in con.execute(
+                    "SELECT skjal_ar, utgafa, dalkur, ar, SUM(upphaed) FROM f WHERE lkey = ? "
+                    "GROUP BY ALL", [lkey]).fetchall():
+                r = raw.setdefault((skjal_ar, utgafa), {
+                    "skjal_ar": skjal_ar, "utgafa": utgafa, "ar": {},
+                    "heimild": heimildir.get((skjal_ar, utgafa), {})})
+                r["ar"][ar] = (adj(upphaed, ar), dalkur)
+            raw_rows = sorted(raw.values(), key=lambda r: (-r["skjal_ar"], r["utgafa"]))
+            raw_years = sorted({y for r in raw_rows for y in r["ar"]})
+
+            if request.args.get("format") == "csv":
+                out = io.StringIO()
+                w = csv.writer(out)
+                w.writerow(["ar", "frumvarp", "fjarlog", "reikningur", "aaetlun"])
+                for r in rows:
+                    w.writerow([r["year"]] + [round(r[k], 1) if r[k] is not None else ""
+                                              for k in ("frumvarp", "fjarlog", "reikningur", "aaetlun")])
+                return Response(out.getvalue(), mimetype="text/csv", headers={
+                    "Content-Disposition": "attachment; filename=fjarheimildir_lidur.csv"})
+
+            def series(key):
+                return [round(r[key], 1) if r[key] is not None else None for r in rows]
+
+            return render_template(
+                "fjarheimildir.html", **common, lidur=meta, lkey=lkey, rows=rows,
+                vid_rows=vid_rows, raw_rows=raw_rows, raw_years=raw_years,
+                chart_labels=[r["year"] for r in rows],
+                chart_fjarlog=series("fjarlog"), chart_frumvarp=series("frumvarp"),
+                chart_reikningur=series("reikningur"), chart_aaetlun=series("aaetlun"),
+            )
+
+        # ------------------------------------------------------------------
+        # Yfirlit: málefnasvið (engin sía) eða liðir
+        # ------------------------------------------------------------------
+        where, params = [], []
+        if msv:
+            where.append("d.malefnasvid = ?")
+            params.append(msv)
+        if mfl:
+            where.append("d.malaflokkur = ?")
+            params.append(mfl)
+        terms = [t.strip() for t in q.split(",") if t.strip()]  # komma = eða
+        if terms:
+            ors = []
+            for t in terms:
+                ors.append("(d.lidur_heiti ILIKE ? OR d.lidur ILIKE ? OR d.lkey IN "
+                           "(SELECT lkey FROM vidfong WHERE vidfang_heiti ILIKE ?))")
+                params += [f"%{t}%"] * 3
+            where.append("(" + " OR ".join(ors) + ")")
+        where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+        data = con.execute(f"""
+            SELECT d.lkey, d.malefnasvid, d.malaflokkur, d.lidur, d.lidur_heiti,
+                   l.dalkur, l.ar, l.upphaed
+            FROM lidir l JOIN lysing d USING (lkey) {where_sql}
+        """, params).fetchall()
+
+        group_by_msv = not (msv or mfl or q)
+        groups: dict[str, dict] = {}
+        for lk, m_sv, m_fl, lid, lheiti, dalkur, ar, upphaed in data:
+            if group_by_msv:
+                key = m_sv or "?"
+                g = groups.setdefault(key, {"key": key, "heiti": msv_names.get(key, ""),
+                                            "malaflokkur": None, "val": {}, "rk": {}})
+            else:
+                g = groups.setdefault(lk, {"key": lk, "lidur": lid, "heiti": lheiti,
+                                           "malefnasvid": m_sv, "malaflokkur": m_fl,
+                                           "val": {}, "rk": {}})
+            if dalkur == "reikningur":
+                g["rk"][ar] = g["rk"].get(ar, 0) + adj(upphaed, ar)
+            elif ar in col_type and col_type[ar] == dalkur:
+                g["val"][ar] = g["val"].get(ar, 0) + adj(upphaed, ar)
+        table = sorted(groups.values(), key=lambda g: (
+            g.get("malaflokkur") or "", g.get("lidur") or g["key"]))
+        totals = {y: sum(g["val"].get(y, 0) for g in table) for y in years}
+        rk_totals = {y: sum(g["rk"][y] for g in table if y in g["rk"]) for y in years
+                     if any(y in g["rk"] for g in table)}
+
+        if request.args.get("format") == "csv":
+            out = io.StringIO()
+            w = csv.writer(out)
+            w.writerow(["malefnasvid" if group_by_msv else "lidur", "heiti", "ar", "tegund", "upphaed", "reikningur"])
+            for g in table:
+                for y in years:
+                    v = g["val"].get(y)
+                    rk = g["rk"].get(y)
+                    if v is None and rk is None:
+                        continue
+                    w.writerow([g.get("lidur") or g["key"], g["heiti"], y, col_type[y],
+                                round(v, 1) if v is not None else "", round(rk, 1) if rk is not None else ""])
+            return Response(out.getvalue(), mimetype="text/csv", headers={
+                "Content-Disposition": "attachment; filename=fjarheimildir.csv"})
+
+        # Graf: stærstu raðir töflunnar (eftir síðasta ári með gildi), mest CHART_MAX.
+        CHART_MAX = 10
+        last_y = max((y for y in years if any(y in g["val"] for g in table)), default=None)
+        chart_rows = sorted(table, key=lambda g: -(g["val"].get(last_y) or 0))[:CHART_MAX]
+        def chart_label(g):
+            label = f"{g.get('lidur') or g['key']} {g['heiti']}"
+            dup = sum(1 for o in chart_rows if (o.get("lidur"), o["heiti"]) == (g.get("lidur"), g["heiti"]))
+            return f"{label} ({g['malaflokkur']})" if dup > 1 and g.get("malaflokkur") else label
+
+        chart_series = [{
+            "label": chart_label(g),
+            "data": [round(g["val"][y], 1) if y in g["val"] else None for y in years],
+        } for g in chart_rows]
+
+        return render_template(
+            "fjarheimildir.html", **common, lidur=None, table=table, totals=totals,
+            rk_totals=rk_totals, group_by_msv=group_by_msv, mfl_names=mfl_names,
+            chart_series=chart_series, chart_hidden=max(0, len(table) - len(chart_rows)),
         )
 
     # =========================================================================

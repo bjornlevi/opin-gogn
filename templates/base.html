@@ -530,6 +530,7 @@
     <a href="{{ url_for('municipal_comparison') }}" class="active">Samanburður</a>
   {% elif source == 'opinber' %}
     <a href="{{ url_for('opinber_fjarmal') }}" {% if page_id == 'rikissjodur' %}class="active"{% endif %}>Ríkissjóður</a>
+    <a href="{{ url_for('fjarheimildir') }}" {% if page_id == 'fjarheimildir' %}class="active"{% endif %}>Fjárheimildir</a>
   {% elif source == 'rikid' %}
     <a href="{{ url_for('rikid_explorer') }}"  {% if page_id == 'explorer' %}class="active"{% endif %}>Skoðun</a>
     <a href="{{ url_for('rikid_types') }}"     {% if page_id == 'types' %}class="active"{% endif %}>Tegund útgjalda</a>
