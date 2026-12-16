@@ -43,7 +43,7 @@ FYRSTA_THING = 145  # Fyrsta fjármálaáætlun (2017–2021) og fjárlög 2017 
 FYRSTA_GFS_AR = 2017
 
 FRUMVARP_TEGUNDIR = {"stjórnarfrumvarp", "stjórnartillaga"}
-SAMTHYKKT_TEGUNDIR = {"lög í heild", "þingsályktun", "þál. í heild"}
+SAMTHYKKT_TEGUNDIR = {"lög í heild", "þingsályktun", "þál. í heild", "þál. (samhlj.)", "lög (samhlj.)"}
 
 OUT_COLS = ["ar", "heimild", "skjal", "stada", "dags", "tekjur", "gjold", "gjold_breyting", "mal", "slod"]
 
@@ -236,7 +236,13 @@ def parse_fjarauki(text: str) -> float:
     raise ValueError("Fann ekki samtölu breytinga á fjárheimildum")
 
 
-AAETLUN_ANCHOR = re.compile(r"Rekstraryfirlit fyrir ríkissjóð \(A1-hluta\) árin (\d{4})\s*[-–]\s*(\d{4})")
+# Frá 2023–2027: „Rekstraryfirlit fyrir ríkissjóð (A1-hluta)“. Eldri áætlanir (2017–2022):
+# „Rekstraryfirlit/Fjárstreymisyfirlit fyrir A-hluta ríkissjóðs“ (sama GFS-tafla, ríkissjóður
+# án opinberra fyrirtækja; ber saman við heildartölur fjárlaga sömu ára).
+AAETLUN_ANCHOR = re.compile(
+    r"(?:Rekstraryfirlit fyrir ríkissjóð \(A1-hluta\)"
+    r"|(?:Rekstraryfirlit|Fjárstreymisyfirlit) fyrir A\s*[-–]\s*hluta ríkissjóðs)"
+    r" árin (\d{4})\s*[-–]\s*(\d{4})")
 
 
 def parse_aaetlun(text: str) -> dict[int, tuple[float, float]]:

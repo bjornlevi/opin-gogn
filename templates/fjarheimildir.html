@@ -7,10 +7,12 @@
 {% macro lv(v, y) %}{% if v is none %}–{% else %}<span class="lv" data-y="{{ y }}" data-v="{{ v }}">{{ fmt(v) }}</span>{% endif %}{% endmacro %}
 {% macro chg(v) %}{{ fmt_pct(v * 100) if v is not none else "–" }}{% endmacro %}
 {% macro neg(v) %}{% if v is not none and v < 0 %}neg{% endif %}{% endmacro %}
-{% macro coltag(y) %}{% if col_type[y] == "frumvarp" %}<span class="tag-frv" title="Frumvarp: fjárlög ársins liggja ekki fyrir í gögnunum">frv.</span>{% endif %}{% endmacro %}
+{# Merki við ár þar sem núverandi staða er ekki úr ríkisreikningi #}
+{% macro ytag(y) %}{% set t = ytype.get(y) %}{% if t and t != "rikisreikningur" %}<span class="tag-frv" title="Besta heimild ársins: {{ teg_heiti[t] | lower }}">{{ teg_stutt[t] }}</span>{% endif %}{% endmacro %}
 {% macro keep(extra) -%}
   {{ url_for('fjarheimildir', msv=extra.get('msv', msv) or None, mfl=extra.get('mfl', mfl) or None,
              q=extra.get('q', q) or None, lidur=extra.get('lidur') or None,
+             ar=extra.get('ar', ar_val) or None,
              visitala=visitala or None,
              laun=(laun_pct if visitala == 'blanda' else None)) }}
 {%- endmacro %}
@@ -24,18 +26,28 @@
   tr.mfl-head td { background:#fafaf9; font-weight:600; font-size:13px; }
   .filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
   .filters select, .filters input[type=text] { padding:5px 8px; font-size:13px; width:auto; max-width:320px; }
-  .toggle a { padding:4px 10px; border:1px solid var(--border, #d6d3d1); font-size:13px; text-decoration:none; color:inherit; }
-  .toggle a.on { background:#fff1f2; color:var(--accent-opinber); font-weight:600; }
   table.compact td, table.compact th { padding:4px 6px; }
   .src { font-size:11px; color:var(--muted); }
+  th.teg-rikisreikningur, td.teg-rikisreikningur { background:#f0f9ff; }
+  th.teg-fjarlog, td.teg-fjarlog { background:#fff1f2; }
+  th.teg-rikisreikningur_hluti, td.teg-rikisreikningur_hluti { background:#f8fafc; color:#0e7490; }
+  th.doc { font-size:12px; font-weight:600; vertical-align:bottom; white-space:normal; min-width:80px; }
+  td.stada { font-weight:600; }
+  .mikid { outline:2px solid #f59e0b; outline-offset:-2px; }
+  .yearnav { display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:13px; }
+  .yearnav a, .yearnav strong { padding:2px 7px; border:1px solid var(--border, #d6d3d1); text-decoration:none; color:inherit; }
+  .yearnav strong { background:#fff1f2; color:var(--accent-opinber); }
 </style>
 
 <div class="page-header">
   <div class="source-badge badge-opinber">Opinber fjármál</div>
   <h1>Fjárheimildir eftir ríkisaðilum og verkefnum</h1>
-  <p>Fjárveitingar úr fylgiritum fjárlaga og fjárlagafrumvarpa, m.kr.
-    {% if fast %}<strong>Á föstu verðlagi {{ base_year }}</strong> ({{ visitolur[visitala] | lower }}{% if visitala == 'blanda' %}: <span class="laun-pct">{{ laun_pct }}</span>% laun, <span class="vnv-pct">{{ 100 - laun_pct }}</span>% vísitala neysluverðs{% endif %}).{% else %}Á verðlagi hvers árs.{% endif %}
-    Reikningur (lítil tala) er úr sama fylgiriti, samræmdur að nýjustu skipan.</p>
+  <p>
+    {% if view == "ar" %}Árið {{ ar_val }} eins og það birtist í hverri heimild: áætlunum fyrri fjárlaga, frumvarpi, fjárlögum og ríkisreikningi.
+    {% else %}Núverandi staða hvers árs eftir bestu heimild: ríkisreikningur, svo fjárlög, svo frumvarp, svo áætlun. Smelltu á ár til að bera heimildirnar saman.{% endif %}
+    M.kr.,
+    {% if fast %}<strong>á föstu verðlagi {{ base_year }}</strong> ({{ visitolur[visitala] | lower }}{% if visitala == 'blanda' %}: <span class="laun-pct">{{ laun_pct }}</span>% laun, <span class="vnv-pct">{{ 100 - laun_pct }}</span>% vísitala neysluverðs{% endif %}).{% else %}á verðlagi hvers árs.{% endif %}
+  </p>
 </div>
 
 {% if not data_loaded %}
@@ -59,6 +71,10 @@
       </select>
       <input type="text" name="q" value="{{ q }}" placeholder="Leita að lið eða viðfangi (komma = eða)…" style="min-width:260px">
       {% if lidur %}<input type="hidden" name="lidur" value="{{ lkey }}">{% endif %}
+      <select name="ar" onchange="this.form.submit()" title="Bera saman allar heimildir um eitt ár">
+        <option value="">Öll ár (staða)</option>
+        {% for y in years if y in ytype %}<option value="{{ y }}" {% if y == ar_val %}selected{% endif %}>Árið {{ y }}: samanburður</option>{% endfor %}
+      </select>
       <input type="hidden" name="syna" id="syna-input" value="">
       <button type="submit">Sía</button>
       <span style="margin-left:auto; display:flex; gap:6px; align-items:center; font-size:13px">
@@ -79,82 +95,189 @@
   </div>
 
 {% if lidur %}
-  {# ================================================================ #}
-  {# Einn liður                                                        #}
-  {# ================================================================ #}
   <div class="panel" style="margin-bottom:12px">
     <div style="font-size:13px; color:var(--muted)">
       <a href="{{ keep({'msv': '', 'mfl': '', 'q': ''}) }}">Öll málefnasvið</a> ›
       <a href="{{ keep({'msv': lidur.malefnasvid, 'mfl': '', 'q': ''}) }}">{{ lidur.malefnasvid }} {{ lidur.malefnasvid_heiti }}</a> ›
       <a href="{{ keep({'msv': lidur.malefnasvid, 'mfl': lidur.malaflokkur, 'q': ''}) }}">{{ lidur.malaflokkur }} {{ lidur.malaflokkur_heiti }}</a>
+      {% if view == "ar" %}› <a href="{{ keep({'lidur': lkey, 'ar': None}) }}">{{ lidur.lidur }} {{ lidur.lidur_heiti }}</a>{% endif %}
     </div>
-    <h2 style="margin:6px 0 0">{{ lidur.lidur }} {{ lidur.lidur_heiti }}</h2>
+    <h2 style="margin:6px 0 0">{{ lidur.lidur }} {{ lidur.lidur_heiti }}{% if view == "ar" %} — árið {{ ar_val }}{% endif %}</h2>
+  </div>
+{% endif %}
+
+{% if view == "ar" %}
+  {# ================================================================ #}
+  {# Samanburður eins árs                                              #}
+  {# ================================================================ #}
+  <div class="panel" style="margin-bottom:12px">
+    <div class="yearnav">
+      <span>Ár:</span>
+      {% for y in ar_years %}
+        {% if y == ar_val %}<strong>{{ y }}</strong>{% else %}<a href="{{ keep({'lidur': lkey, 'ar': y}) }}">{{ y }}</a>{% endif %}
+      {% endfor %}
+      <a href="{{ keep({'lidur': lkey, 'ar': None}) }}" style="margin-left:auto">Öll ár (staða) ›</a>
+    </div>
   </div>
 
+  {% if cols %}
+  <div class="panel" style="margin-bottom:12px">
+    <div class="section-title">Samtals {{ ar_val }} eftir heimild</div>
+    <div class="chart-wrap" style="height:260px"><canvas id="ar-chart"></canvas></div>
+    <div class="src">Hver súla er heildin {% if lidur %}fyrir liðinn{% else %}fyrir valið úrtak{% endif %} eins og hún birtist í viðkomandi skjali. Heimildir ná ekki endilega yfir sömu liði; sjá töfluna.</div>
+  </div>
+
+  <div class="panel" style="margin-bottom:12px">
+    <div class="section-title">
+      {% if lidur %}Viðföng{% elif group_by_msv %}Málefnasvið{% else %}Ríkisaðilar og verkefni ({{ table | length }}){% endif %}
+    </div>
+    <div class="table-wrap">
+      <table class="compact">
+        <thead>
+          <tr>
+            <th>{% if lidur %}Viðfang{% elif group_by_msv %}Málefnasvið{% else %}Liður{% endif %}</th>
+            {% for ci in col_info %}
+            <th class="num doc teg-{{ ci.tegund }}">{% if ci.slod %}<a href="{{ ci.slod }}" target="_blank" rel="noopener">{{ ci.label }}</a>{% else %}{{ ci.label }}{% endif %}</th>
+            {% endfor %}
+            {% if rr_col and fj_col %}
+            <th class="num doc" title="Ríkisreikningur − {{ teg_heiti[fj_col[0]] | lower }}">Ríkisr. − {{ teg_stutt[fj_col[0]] }}</th>
+            <th class="num doc">%</th>
+            {% endif %}
+            {% if hluti_col and fj_col %}
+            <th class="num doc" title="Ríkisreikningur fyrstu {{ manudir }} mánaða sem hlutfall af {{ teg_heiti[fj_col[0]] | lower }} alls ársins. Til viðmiðunar: {{ manudir }}/12 = {{ (100 * manudir / 12) | round(0) | int }}%">Nýtt af {{ teg_stutt[fj_col[0]] }}</th>
+            {% endif %}
+          </tr>
+        </thead>
+        <tbody>
+          {% set ns = namespace(mfl=None) %}
+          {% for g in table %}
+            {% if not group_by_msv and not lidur and g.malaflokkur != ns.mfl %}
+              {% set ns.mfl = g.malaflokkur %}
+              <tr class="mfl-head"><td colspan="{{ col_info | length + 3 }}">{{ g.malaflokkur }} {{ mfl_names.get(g.malaflokkur, "") }}</td></tr>
+            {% endif %}
+          <tr>
+            <td>
+              {% if lidur %}{{ g.key }} {{ g.heiti }}
+              {% elif group_by_msv %}<a href="{{ keep({'msv': g.key}) }}">{{ g.key }} {{ g.heiti }}</a>
+              {% else %}<a href="{{ keep({'lidur': g.key}) }}">{{ g.lidur }} {{ g.heiti }}</a>{% endif %}
+            </td>
+            {% for c in cols %}<td class="num teg-{{ c[0] }}">{{ lv(g.val.get(c), ar_val) }}</td>{% endfor %}
+            {% if rr_col and fj_col %}
+            <td class="num {{ neg(g.fravik) }}">{{ lv(g.fravik, ar_val) }}</td>
+            <td class="num {{ neg(g.fravik_pct) }} {% if g.fravik_pct is not none and (g.fravik_pct > 0.5 or g.fravik_pct < -0.5) %}mikid{% endif %}"
+                {% if g.fravik_pct is not none and (g.fravik_pct > 0.5 or g.fravik_pct < -0.5) %}title="Ríkisreikningur víkur meira en 50% frá {{ teg_heiti[fj_col[0]] | lower }}: athugið hvort liðurinn sé rétt tengdur eða gögnin gölluð"{% endif %}>{{ chg(g.fravik_pct) }}</td>
+            {% endif %}
+            {% if hluti_col and fj_col %}<td class="num">{{ fmt_pct(g.nytt_pct * 100) | replace('+', '') if g.nytt_pct is not none else '–' }}</td>{% endif %}
+          </tr>
+          {% endfor %}
+          <tr class="total">
+            <td>Samtals</td>
+            {% for c in cols %}<td class="num teg-{{ c[0] }}">{{ lv(totals.get(c), ar_val) }}</td>{% endfor %}
+            {% if rr_col and fj_col %}
+            {% set a, b = total_fravik %}
+            <td class="num">{{ lv((a - b) if a is not none and b is not none else none, ar_val) }}</td>
+            <td class="num">{{ chg((a / b - 1) if a is not none and b else none) }}</td>
+            {% endif %}
+            {% if hluti_col and fj_col %}<td class="num">{{ fmt_pct(total_nytt * 100) | replace('+', '') if total_nytt is not none else '–' }}</td>{% endif %}
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    {% if hluti_col %}<div class="src" style="margin-top:6px">Ríkisreikningur {{ ar_val }} liggur aðeins fyrir fyrstu {{ manudir }} mánuði ársins. Hann er sýndur til samanburðar en ekki notaður í núverandi stöðu og ekki framreiknaður; útgjöld dreifast ójafnt yfir árið og uppgjörsfærslur koma í árslok.</div>{% endif %}
+    <div class="src" style="margin-top:6px">Gult: ríkisreikningur víkur meira en 50% frá fjárlögum. Það getur stafað af breytingum innan ársins, af því að liður tengist ekki rétt milli heimilda eða af göllum í gögnum.</div>
+  </div>
+  {% else %}
+  <div class="panel" style="margin-bottom:12px"><div class="empty">Engar heimildir um árið {{ ar_val }} fyrir þetta val.</div></div>
+  {% endif %}
+  <div style="font-size:13px; margin-bottom:12px"><a href="{{ keep({'lidur': lkey}) }}&format=csv">Sækja sem CSV</a></div>
+
+{% elif view == "lidur" %}
+  {# ================================================================ #}
+  {# Einn liður                                                        #}
+  {# ================================================================ #}
   <div class="panel" style="margin-bottom:12px">
     <div class="chart-wrap" style="height:300px"><canvas id="lidur-chart"></canvas></div>
   </div>
 
   <div class="panel" style="margin-bottom:12px">
-    <div class="section-title">Ár fyrir ár</div>
+    <div class="section-title">Ár fyrir ár: frá áætlun til ríkisreiknings</div>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
             <th>Ár</th>
+            <th class="num" title="Áætlun fyrir árið í fylgiriti fjárlaga tveimur árum fyrr">Áætlun 2 árum fyrr</th>
+            <th class="num" title="Áætlun fyrir árið í fylgiriti fjárlaga árið áður">Áætlun ári fyrr</th>
             <th class="num">Frumvarp</th>
-            <th class="num">Fjárlög</th>
+            <th class="num teg-fjarlog">Fjárlög</th>
             <th class="num" title="Fjárlög − frumvarp: breytingar Alþingis við meðferð frumvarpsins">Breyting Alþingis</th>
             <th class="num">Δ% fjárlaga</th>
-            <th class="num">Reikningur</th>
-            <th class="num" title="Reikningur − fjárlög (án fjáraukalaga og millifærslna)">Reikn. − fjárlög</th>
-            <th class="num">Áætlun</th>
-            <th>Heimild fjárlaga</th>
+            <th class="num teg-rikisreikningur">Ríkis&shy;reikningur</th>
+            <th class="num" title="Ríkisreikningur − fjárlög (fjáraukalög og millifærslur innan ársins ekki taldar sér)">Ríkisr. − fjárlög</th>
+            <th class="num">%</th>
           </tr>
         </thead>
         <tbody>
           {% for r in rows %}
+          {% set st = r.stada_tegund %}
           <tr>
-            <td>{{ r.year }}</td>
-            <td class="num">{{ lv(r.frumvarp, r.year) }}</td>
-            <td class="num"><strong>{{ lv(r.fjarlog, r.year) }}</strong></td>
+            <td><a href="{{ keep({'lidur': lkey, 'ar': r.year}) }}" title="Bera saman allar heimildir um {{ r.year }}">{{ r.year }}</a></td>
+            <td class="num" style="color:var(--muted)">{{ lv(r.aaetlun2, r.year) }}</td>
+            <td class="num {% if st == 'aaetlun' %}stada{% endif %}" style="color:var(--muted)">{{ lv(r.aaetlun1, r.year) }}</td>
+            <td class="num {% if st == 'frumvarp' %}stada{% endif %}">{{ lv(r.frumvarp, r.year) }}</td>
+            <td class="num teg-fjarlog {% if st == 'fjarlog' %}stada{% endif %}">{{ lv(r.fjarlog, r.year) }}{% if r.fjarlog_varaleid %}<span class="rk" title="Fylgirit samþykktra fjárlaga {{ r.year }} vantar eða er ólæsilegt">skv. {{ 'frv.' if r.fjarlog_varaleid[1] == 'frumvarp' else 'fjárl.' }} {{ r.fjarlog_varaleid[0] }}</span>{% endif %}</td>
             <td class="num {{ neg(r.breyting_althingis) }}">{{ lv(r.breyting_althingis, r.year) }}</td>
             <td class="num {{ neg(r.fjarlog_chg) }}">{% if r.fjarlog_chg is not none %}<span class="lvchg" data-y="{{ r.year }}" data-a="{{ r.fjarlog }}" data-b="{{ r.fjarlog_prev }}">{{ chg(r.fjarlog_chg) }}</span>{% else %}–{% endif %}</td>
-            <td class="num">{{ lv(r.reikningur, r.year) }}</td>
+            <td class="num teg-rikisreikningur {% if st == 'rikisreikningur' %}stada{% endif %}">{{ lv(r.rikisreikningur, r.year) }}</td>
             <td class="num {{ neg(r.fravik) }}">{{ lv(r.fravik, r.year) }}</td>
-            <td class="num" style="color:var(--muted)">{{ lv(r.aaetlun, r.year) }}</td>
-            <td class="src">{% if r.fjarlog_skjal[0] %}{{ "Fjárlög" if r.fjarlog_skjal[1] == "fjarlog" else "Frumvarp" }} {{ r.fjarlog_skjal[0] }}{% endif %}</td>
+            <td class="num {{ neg(r.fravik_pct) }} {% if r.fravik_pct is not none and (r.fravik_pct > 0.5 or r.fravik_pct < -0.5) %}mikid{% endif %}">{{ chg(r.fravik_pct) }}</td>
           </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    <div class="src" style="margin-top:6px">Feitletrað: núverandi staða ársins (besta heimild). Smelltu á ár til að sjá allar heimildir um það, niður á viðföng.</div>
   </div>
 
   {% if vid_rows %}
   <div class="panel" style="margin-bottom:12px">
-    <div class="section-title">Viðföng</div>
+    <div class="section-title">Viðföng — núverandi staða</div>
     <div class="table-wrap">
       <table class="compact">
         <thead>
-          <tr><th>Viðfang</th>{% for y in years %}<th class="num">{{ y }}{{ coltag(y) }}</th>{% endfor %}</tr>
+          <tr><th>Viðfang</th>{% for y in vid_years %}<th class="num">{{ y }}{% if stada_ar.get(y) and stada_ar[y] != 'rikisreikningur' %}<span class="tag-frv">{{ teg_stutt[stada_ar[y]] }}</span>{% endif %}</th>{% endfor %}</tr>
         </thead>
         <tbody>
           {% for v in vid_rows %}
           <tr>
             <td>{{ v.vidfang }} {{ v.heiti }}</td>
-            {% for y in years %}<td class="num {% if col_type[y] == 'frumvarp' %}frv{% endif %}">{{ lv(v.ar.get(y), y) }}</td>{% endfor %}
+            {% for y in vid_years %}<td class="num">{{ lv(v.ar.get(y), y) }}</td>{% endfor %}
           </tr>
           {% endfor %}
         </tbody>
       </table>
     </div>
+    <div class="src" style="margin-top:6px">Viðfangaskipting ríkisreiknings fylgir bókhaldi og er ekki alltaf sú sama og í fylgiritum.</div>
+  </div>
+  {% endif %}
+
+  {% if villur %}
+  <div class="panel villur" style="margin-bottom:12px">
+    <div class="section-title">Gildum sleppt vegna villu í heimild</div>
+    <ul>
+      {% for dalkur, ar, skjol, skyring in villur %}
+      <li><strong>{{ {"reikningur": "Reikningur", "fjarlog": "Fjárlög", "frumvarp": "Frumvarp", "aaetlun": "Áætlun"}[dalkur] }} {{ ar }}</strong>
+        (fylgirit {{ skjol | join(", ") }}): {{ skyring }}</li>
+      {% endfor %}
+    </ul>
+    <p class="muted">Gildið sést yfirstrikað undir „Öll gildi úr heimildum“.</p>
   </div>
   {% endif %}
 
   <div class="panel" style="margin-bottom:12px">
     <details>
-      <summary class="section-title" style="cursor:pointer">Öll gildi úr fylgiritum ({{ raw_rows | length }} skjöl)</summary>
+      <summary class="section-title" style="cursor:pointer">Öll gildi úr heimildum ({{ raw_rows | length }} skjöl)</summary>
+      <div class="src" style="margin:6px 0">Hvert fylgirit sýnir nokkur ár. Aðeins gildi um árið sjálft (frumvarp eða fjárlög) og áætlunarár fram í tímann eru notuð; afturvirkir dálkar (reikn., fjárlög fyrra árs) eru hér til upplýsingar.</div>
       <div class="table-wrap" style="margin-top:8px">
         <table class="compact">
           <thead>
@@ -164,11 +287,12 @@
             {% for r in raw_rows %}
             <tr>
               <td style="white-space:nowrap">
-                {% if r.heimild.slod %}<a href="{{ r.heimild.slod }}" target="_blank" rel="noopener">{{ r.heimild.skjal }}</a>{% else %}{{ r.utgafa }} {{ r.skjal_ar }}{% endif %}
+                {% if r.heimild.slod %}<a href="{{ r.heimild.slod }}" target="_blank" rel="noopener">{{ r.heimild.skjal }}</a>{% else %}{{ r.heimild.skjal or (r.utgafa ~ ' ' ~ r.skjal_ar) }}{% endif %}
               </td>
               {% for y in raw_years %}
                 {% set c = r.ar.get(y) %}
-                <td class="num">{% if c %}{{ lv(c[0], y) }}<span class="rk">{{ {"reikningur": "reikn.", "fjarlog": "fjárl.", "frumvarp": "frv.", "aaetlun": "áætl."}[c[1]] }}</span>{% endif %}</td>
+                {% set notad = c and (c[1] == 'rikisreikningur' or (c[1] == 'aaetlun' and y > r.skjal_ar) or (c[1] == r.utgafa and y == r.skjal_ar)) %}
+                <td class="num" {% if c and not notad %}style="color:var(--muted)"{% endif %}>{% if c %}{% if c[2] %}<s title="{{ c[2] }}">{{ lv(c[0], y) }}</s>{% else %}{{ lv(c[0], y) }}{% endif %}<span class="rk">{{ {"reikningur": "reikn.", "fjarlog": "fjárl.", "frumvarp": "frv.", "aaetlun": "áætl.", "rikisreikningur": "ríkisr."}[c[1]] }}</span>{% endif %}</td>
               {% endfor %}
             </tr>
             {% endfor %}
@@ -178,11 +302,11 @@
     </details>
   </div>
 
-  <div style="font-size:13px"><a href="{{ keep({'lidur': lkey}) }}&format=csv">Sækja sem CSV</a></div>
+  <div style="font-size:13px; margin-bottom:12px"><a href="{{ keep({'lidur': lkey}) }}&format=csv">Sækja sem CSV</a></div>
 
 {% else %}
   {# ================================================================ #}
-  {# Yfirlit                                                           #}
+  {# Yfirlit: núverandi staða                                          #}
   {# ================================================================ #}
   {% if chart_series %}
   <div class="panel" style="margin-bottom:12px">
@@ -197,20 +321,20 @@
       </span>
     </div>
     <div class="chart-wrap" style="height:340px"><canvas id="yfirlit-chart"></canvas></div>
-    <div class="src">Smelltu á heiti í skýringu til að fela eða sýna röð. Ár merkt frv. eru frumvarpstölur.</div>
+    <div class="src">Heil lína: ríkisreikningur. Brotin lína: fjárlög, frumvarp eða áætlun (ár sem ekki er lokið eða ríkisreikningur liggur ekki fyrir). Smelltu á heiti í skýringu til að fela eða sýna röð.</div>
   </div>
   {% endif %}
 
   <div class="panel" style="margin-bottom:12px">
     <div class="section-title">
-      {% if group_by_msv %}Málefnasvið{% else %}Ríkisaðilar og verkefni ({{ table | length }}){% endif %}
+      {% if group_by_msv %}Málefnasvið{% else %}Ríkisaðilar og verkefni ({{ table | length }}){% endif %} — núverandi staða
     </div>
     <div class="table-wrap">
       <table class="compact">
         <thead>
           <tr>
             <th>{% if group_by_msv %}Málefnasvið{% else %}Liður{% endif %}</th>
-            {% for y in years %}<th class="num">{{ y }}{{ coltag(y) }}</th>{% endfor %}
+            {% for y in years %}<th class="num"><a href="{{ keep({'ar': y}) }}" title="Bera saman allar heimildir um {{ y }}">{{ y }}</a>{{ ytag(y) }}</th>{% endfor %}
           </tr>
         </thead>
         <tbody>
@@ -229,35 +353,37 @@
               {% endif %}
             </td>
             {% for y in years %}
-            <td class="num {% if col_type[y] == 'frumvarp' %}frv{% endif %}">
-              {{ lv(g.val.get(y), y) }}{% if y in g.rk %}<span class="rk">{{ lv(g.rk[y], y) }}</span>{% endif %}
+            {% set fr = g.frabrugdid.get(y) %}
+            <td class="num {% if ytype.get(y) != 'rikisreikningur' %}frv{% endif %}">
+              {{ lv(g.val.get(y), y) }}{% if fr %}<span class="rk" title="{% if group_by_msv %}Hluti liða{% else %}Liðurinn{% endif %} úr: {{ fr[1] }}">{{ fr[0] }}</span>{% endif %}
             </td>
             {% endfor %}
           </tr>
           {% endfor %}
           <tr class="total">
             <td>Samtals</td>
-            {% for y in years %}
-            <td class="num">{{ lv(totals[y], y) }}{% if y in rk_totals %}<span class="rk">{{ lv(rk_totals[y], y) }}</span>{% endif %}</td>
-            {% endfor %}
+            {% for y in years %}<td class="num">{{ lv(totals[y], y) }}</td>{% endfor %}
           </tr>
         </tbody>
       </table>
     </div>
+    <div class="src" style="margin-top:6px">Lítil merki undir tölu: hluti hólfsins er úr annarri heimild en ríkjandi heimild ársins (t.d. liður sem ekki finnst í ríkisreikningi).</div>
   </div>
 {% endif %}
 
   <div class="panel">
     <div class="section-title">Skýringar</div>
     <ul style="margin:0; padding-left:18px; color:var(--muted); font-size:14px">
-      <li>Tölur eru úr yfirlitinu „Fjárveitingar eftir málefnasviðum, málaflokkum, ríkisaðilum og verkefnum“ í fylgiritum, rekstrargrunnur, gjöld áður en sértekjur eru dregnar frá. Þær eru því ekki sambærilegar við heildartölur A1-hluta á síðunni Ríkissjóður.</li>
-      <li>Fyrir fjárlög ársins er notað fylgirit samþykktra fjárlaga; vanti það er notaður fjárlagadálkur í fylgiriti næsta frumvarps. Ár merkt <em>frv.</em> eru frumvarpstölur því fjárlög ársins vantar í gögnin.</li>
-      <li>Fjáraukalög og millifærslur innan ársins eru ekki með; „Reikn. − fjárlög“ sýnir því bæði þær breytingar og frávik í framkvæmd.</li>
+      <li><strong>Núverandi staða</strong> hvers árs er úr bestu heimild sem til er: ríkisreikningi, svo samþykktum fjárlögum (fylgiriti með fjárlögum), svo fjárlagafrumvarpi (fylgiriti með frumvarpi), svo áætlun í fylgiriti nýjustu fjárlaga.</li>
+      <li>Hvert fylgirit sýnir nokkur ár, en aðeins tölurnar um árið sjálft og áætlunarár fram í tímann eru notaðar. Afturvirkir dálkar („Reikningur“ og „Fjárlög“ fyrri ára) eru ekki notaðir; rétta talan um liðið ár er í ríkisreikningi. Vanti fylgirit samþykktra fjárlaga er fjárlagadálkur í fylgiriti næsta árs notaður og merktur.</li>
+      <li>Fylgiritstölur eru úr yfirlitinu „Fjárveitingar eftir málefnasviðum, málaflokkum, ríkisaðilum og verkefnum“, rekstrargrunnur, gjöld áður en sértekjur eru dregnar frá. Ríkisreikningur er úr opnum gögnum (gjöld, tegundir 5x og fjárfestingarframlag), tengdur liðum eftir liðarnúmeri og málaflokki. Jöfnunarfærslur milli stofnana tengjast engum lið og eru ekki með.</li>
+      <li>Áætlanir eru úr fylgiritum fjárlaga og frumvarpa (tvö ár fram í tímann). Fjármálaáætlanir sjálfar eru ekki enn lesnar inn. Fjáraukalög og millifærslur innan ársins eru ekki taldar sér; „Ríkisr. − fjárlög“ sýnir því bæði þær breytingar og frávik í framkvæmd.</li>
       <li>Liðir eru tengdir milli ára eftir málaflokki og heiti, því liðanúmer breytast við tilfærslur milli ráðuneyta. Liður sem skiptir um heiti eða málaflokk birtist sem tveir liðir.</li>
       <li>Fast verðlag {{ base_year }}: vísitala neysluverðs (Hagstofa, VIS01000), launavísitala (LAU04200/LAU04000) eða vísitala launa ríkisstarfsmanna (LAU04003), ársmeðaltöl; {{ base_year }} er meðaltal þess sem liðið er af árinu. Ár eftir {{ base_year }} eru ekki verðleiðrétt.</li>
-      <li>Blanda: vegið meðaltal breytinga, þar sem valið hlutfall kostnaðar fylgir launavísitölu og afgangurinn vísitölu neysluverðs, líkt og verðlags- og launabætur eru reiknaðar í fjárlögum. Samkeppnissjóðir greiða að miklu leyti laun rannsakenda og starfsfólks styrkþega, svo launahlutfall þeirra er hátt þótt bein launagjöld sjóðanna séu lítil.</li>
-      <li>Ekki fundust fylgirit fyrir 2022 og fjárlög 2021, svo reikningur 2020 og fjárlög 2021 vantar. Fylgirit frumvarps 2025 og hluti frumvarps 2024 eru á sniði sem ekki tekst að lesa.</li>
-      {% if not lidur %}<li><a href="{{ keep({}) }}{{ '&' if '?' in keep({}) else '?' }}format=csv">Sækja töfluna sem CSV</a></li>{% endif %}
+      <li>Blanda: vegið meðaltal breytinga, þar sem valið hlutfall kostnaðar fylgir launavísitölu og afgangurinn vísitölu neysluverðs, líkt og verðlags- og launabætur eru reiknaðar í fjárlögum.</li>
+      <li>Gildi sem stangast augljóslega á við aðrar heimildir eru skráð sem villur í <code>reference/rikisfjarmal/fylgirit_villur.csv</code> og þeim sleppt.</li>
+      <li>Fylgirit með fjárlögum 2022 og frumvarpi 2025 (og hluti frumvarps 2024) eru á sniði sem ekki tekst að lesa. Frumvarp 2020 vantar.</li>
+      {% if view == "yfirlit" %}<li><a href="{{ keep({}) }}{{ '&' if '?' in keep({}) else '?' }}format=csv">Sækja töfluna sem CSV</a></li>{% endif %}
     </ul>
     <details style="margin-top:8px">
       <summary style="cursor:pointer; font-size:13px">Heimildir ({{ heimildir | length }} fylgirit)</summary>
@@ -330,23 +456,24 @@ window.fjLive = (function () {
 </script>
 {% endif %}
 
-{% if data_loaded and not lidur and chart_series %}
+{% if data_loaded and view == "yfirlit" and chart_series %}
 <script>
 (function () {
   const years = {{ years | tojson }};
-  const colType = {{ col_type | tojson }};
+  const ytype = {{ ytype | tojson }};
+  const stutt = {{ teg_stutt | tojson }};
   const raw = {{ chart_series | tojson }};
   const palette = ["#be123c", "#0e7490", "#b45309", "#4d7c0f", "#6d28d9",
                    "#be185d", "#0369a1", "#a16207", "#15803d", "#57534e"];
-  const labels = years.map(y => colType[y] === "frumvarp" ? `${y} frv.` : String(y));
+  const isRr = y => ytype[y] === "rikisreikningur";
+  const labels = years.map(y => isRr(y) || !ytype[y] ? String(y) : `${y} ${stutt[ytype[y]]}`);
   const unit = "m.kr.{% if fast %} (fast verðlag {{ base_year }}){% endif %}";
   const chart = new Chart(document.getElementById("yfirlit-chart"), {
     type: "line",
     data: { labels, datasets: raw.map((s, i) => ({
       label: s.label, data: s.data.slice(), borderColor: palette[i % palette.length],
       backgroundColor: palette[i % palette.length], pointRadius: 2, spanGaps: true,
-      segment: { borderDash: c => colType[years[c.p1DataIndex]] === "frumvarp" ||
-                                   colType[years[c.p0DataIndex]] === "frumvarp" ? [5, 4] : undefined },
+      segment: { borderDash: c => !isRr(years[c.p1DataIndex]) ? [5, 4] : undefined },
     })) },
     options: {
       responsive: true, maintainAspectRatio: false,
@@ -386,7 +513,36 @@ window.fjLive = (function () {
 </script>
 {% endif %}
 
-{% if data_loaded and lidur %}
+{% if data_loaded and view == "ar" and cols %}
+<script>
+(function () {
+  const y = {{ ar_val }};
+  const labels = {{ col_info | map(attribute='label') | list | tojson }};
+  const teg = {{ col_info | map(attribute='tegund') | list | tojson }};
+  const raw = {{ col_totals | tojson }};
+  const color = { aaetlun: "rgba(120,113,108,.45)", frumvarp: "rgba(87,83,78,.75)",
+                  fjarlog: "rgba(190,18,60,.75)", rikisreikningur: "rgba(14,116,144,.9)",
+                  rikisreikningur_hluti: "rgba(14,116,144,.35)" };
+  const chart = new Chart(document.getElementById("ar-chart"), {
+    type: "bar",
+    data: { labels, datasets: [{ label: "Samtals", data: raw.slice(),
+      backgroundColor: teg.map(t => color[t]) }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: c =>
+        `${c.parsed.y.toLocaleString("is-IS", {maximumFractionDigits: 0})} m.kr.` } } },
+      scales: { y: { beginAtZero: true, title: { display: true, text: "m.kr.{% if fast %} (fast verðlag {{ base_year }}){% endif %}" } } },
+    },
+  });
+  fjLive.onChange(() => {
+    chart.data.datasets[0].data = raw.map(v => fjLive.rescale(v, y));
+    chart.update();
+  });
+})();
+</script>
+{% endif %}
+
+{% if data_loaded and view == "lidur" %}
 <script>
 (function () {
   const ds = (label, data, color, extra) => Object.assign({
@@ -396,12 +552,12 @@ window.fjLive = (function () {
   const lidurYears = {{ chart_labels | tojson }};
   const chart = new Chart(document.getElementById("lidur-chart"), {
     data: {
-      labels: {{ chart_labels | tojson }},
+      labels: lidurYears,
       datasets: [
         ds("Fjárlög", {{ chart_fjarlog | tojson }}, "rgba(190,18,60,.95)", { type: "bar", backgroundColor: "rgba(190,18,60,.35)", borderWidth: 1 }),
-        ds("Frumvarp", {{ chart_frumvarp | tojson }}, "rgba(87,83,78,.9)", { borderDash: [4, 3], showLine: false, pointStyle: "rectRot", pointRadius: 5 }),
-        ds("Reikningur", {{ chart_reikningur | tojson }}, "rgba(14,116,144,.95)"),
-        ds("Áætlun", {{ chart_aaetlun | tojson }}, "rgba(190,18,60,.6)", { borderDash: [6, 4] }),
+        ds("Frumvarp", {{ chart_frumvarp | tojson }}, "rgba(87,83,78,.9)", { showLine: false, pointStyle: "rectRot", pointRadius: 5 }),
+        ds("Ríkisreikningur", {{ chart_reikningur | tojson }}, "rgba(14,116,144,.95)"),
+        ds("Áætlun (ári fyrr)", {{ chart_aaetlun | tojson }}, "rgba(190,18,60,.6)", { borderDash: [6, 4], spanGaps: true }),
       ],
     },
     options: {
