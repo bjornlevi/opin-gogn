@@ -8,7 +8,7 @@
 {% macro chg(v) %}{{ fmt_pct(v * 100) if v is not none else "–" }}{% endmacro %}
 {% macro neg(v) %}{% if v is not none and v < 0 %}neg{% endif %}{% endmacro %}
 {# Merki við ár þar sem núverandi staða er ekki úr ríkisreikningi #}
-{% macro ytag(y) %}{% set t = ytype.get(y) %}{% if t and t != "rikisreikningur" %}<span class="tag-frv" title="Besta heimild ársins: {{ teg_heiti[t] | lower }}">{{ teg_stutt[t] }}</span>{% endif %}{% endmacro %}
+{% macro ytag(y) %}{% set t = ytype.get(y) %}{% if t and t != "rikisreikningur" %}<span class="tag-frv" title="Besta heimild ársins: {{ teg_heiti[t] | lower }}">{{ teg_heiti[t] | lower }}</span>{% endif %}{% endmacro %}
 {% macro keep(extra) -%}
   {{ url_for('fjarheimildir', msv=extra.get('msv', msv) or None, mfl=extra.get('mfl', mfl) or None,
              q=extra.get('q', q) or None, lidur=extra.get('lidur') or None,
@@ -20,7 +20,7 @@
 {% block body %}
 <style>
   .rk { display:block; font-size:11px; color:var(--muted); }
-  .tag-frv { font-size:10px; font-weight:400; color:var(--muted); margin-left:2px; }
+  .tag-frv { display:block; font-size:10px; font-weight:400; color:var(--muted); text-transform:none; letter-spacing:0; }
   td.frv { font-style: italic; }
   tr.total td { font-weight:600; border-top:2px solid var(--border, #d6d3d1); }
   tr.mfl-head td { background:#fafaf9; font-weight:600; font-size:13px; }
@@ -245,7 +245,7 @@
     <div class="table-wrap">
       <table class="compact">
         <thead>
-          <tr><th>Viðfang</th>{% for y in vid_years %}<th class="num">{{ y }}{% if stada_ar.get(y) and stada_ar[y] != 'rikisreikningur' %}<span class="tag-frv">{{ teg_stutt[stada_ar[y]] }}</span>{% endif %}</th>{% endfor %}</tr>
+          <tr><th>Viðfang</th>{% for y in vid_years %}<th class="num">{{ y }}{% if stada_ar.get(y) and stada_ar[y] != 'rikisreikningur' %}<span class="tag-frv">{{ teg_heiti[stada_ar[y]] | lower }}</span>{% endif %}</th>{% endfor %}</tr>
         </thead>
         <tbody>
           {% for v in vid_rows %}
