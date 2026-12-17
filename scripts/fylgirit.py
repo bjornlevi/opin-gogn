@@ -475,8 +475,8 @@ def link_lidir(rows: list[dict]) -> int:
     Liðanúmer breytast við tilfærslur milli ráðuneyta (02-236 → 17-550
     Rannsóknasjóður) og heiti breytast þótt númerið haldist (09-210
     Ríkisskattstjóri → Skatturinn). Liðir eru því tengdir innan málaflokks ef
-    þeir deila heiti eða númeri (union-find). Lykillinn er „málaflokkur|heiti“
-    úr nýjasta skjali hópsins. Skilar fjölda hópa með fleiri en eitt heiti.
+    þeir deila heiti eða númeri, eða heiti eru eins nema greinirinn (union-find).
+    Lykillinn er „málaflokkur|heiti“ úr nýjasta skjali hópsins. Skilar fjölda hópa með fleiri en eitt heiti.
     """
     parent: dict[tuple, tuple] = {}
 
@@ -487,10 +487,20 @@ def link_lidir(rows: list[dict]) -> int:
             x = parent[x]
         return x
 
-    for r in rows:
-        a, b = find(("N", r["malaflokkur"], r["lidur_heiti"])), find(("C", r["malaflokkur"], r["lidur"]))
+    def union(x, y):
+        a, b = find(x), find(y)
         if a != b:
             parent[a] = b
+
+    for r in rows:
+        union(("N", r["malaflokkur"], r["lidur_heiti"]), ("C", r["malaflokkur"], r["lidur"]))
+    # Heiti sem eru eins nema greinirinn (Hugverkastofa/Hugverkastofan,
+    # Hafrannsóknastofnun/Hafrannsóknastofnunin) eru sami liður.
+    heiti = {(r["malaflokkur"], r["lidur_heiti"]) for r in rows}
+    for mf, h in heiti:
+        for suf in ("inn", "in", "ið", "n"):
+            if h.endswith(suf) and (mf, h[:-len(suf)]) in heiti:
+                union(("N", mf, h), ("N", mf, h[:-len(suf)]))
 
     newest: dict[tuple, tuple] = {}
     names: dict[tuple, set] = {}
