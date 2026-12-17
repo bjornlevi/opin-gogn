@@ -10,6 +10,7 @@ SCRIPTS := scripts
 RIKID_PARQUET_DIR := data/rikid/parquet
 RKV_PROCESSED_DIR := data/reykjavik/processed
 RIKISREIKNINGUR_PROCESSED_DIR := data/rikisreikningur/processed
+RR_MEMORY ?= 512MB   # DuckDB memory limit for rikisreikningur-pipeline (spills to disk beyond it)
 
 # Pipeline overrides
 FROM      ?=
@@ -136,7 +137,8 @@ rikisreikningur-pipeline:
 		echo "==> Preparing Ríkisreikningur data from local CSV files..."; \
 		$(PYTHON) $(SCRIPTS)/prepare_rikisreikningur.py \
 			--input-dir "data/rikisreikningur" \
-			--output "$(RIKISREIKNINGUR_PROCESSED_DIR)/rikisreikningur_combined.parquet"; \
+			--output "$(RIKISREIKNINGUR_PROCESSED_DIR)/rikisreikningur_combined.parquet" \
+			--memory-limit "$(strip $(RR_MEMORY))"; \
 	fi
 
 # ── Municipality annual accounts ────────────────────────────────────────────
