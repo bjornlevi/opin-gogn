@@ -374,7 +374,7 @@
   <div class="panel">
     <div class="section-title">Skýringar</div>
     <ul style="margin:0; padding-left:18px; color:var(--muted); font-size:14px">
-      <li><strong>Núverandi staða</strong> hvers árs er úr bestu heimild sem til er: ríkisreikningi, svo samþykktum fjárlögum (fylgiriti með fjárlögum), svo fjárlagafrumvarpi (fylgiriti með frumvarpi), svo áætlun í fylgiriti nýjustu fjárlaga.</li>
+      <li><strong>Núverandi staða</strong> hvers árs er úr bestu heimild sem til er: ríkisreikningi, svo samþykktum fjárlögum (fylgiriti með fjárlögum), svo fjárlagafrumvarpi (fylgiriti með frumvarpi), svo áætlun í fylgiriti nýjustu fjárlaga. Fyrir ár sem ríkisreikningur nær yfir gildir hann einn: liður sem er ekki í ríkisreikningi það árið fær enga tölu, því annars væri tvítalið (t.d. stofnun sem flyst milli ráðuneyta og fær nýtt númer) eða talið fé sem var dreift á aðra liði (varasjóðir).</li>
       <li>Hvert fylgirit sýnir nokkur ár, en aðeins tölurnar um árið sjálft og áætlunarár fram í tímann eru notaðar. Afturvirkir dálkar („Reikningur“ og „Fjárlög“ fyrri ára) eru ekki notaðir; rétta talan um liðið ár er í ríkisreikningi. Vanti fylgirit samþykktra fjárlaga er fjárlagadálkur í fylgiriti næsta árs notaður og merktur.</li>
       <li>Fylgiritstölur eru úr yfirlitinu „Fjárveitingar eftir málefnasviðum, málaflokkum, ríkisaðilum og verkefnum“, rekstrargrunnur, gjöld áður en sértekjur eru dregnar frá. Ríkisreikningur er úr opnum gögnum (gjöld, tegundir 5x og fjárfestingarframlag), tengdur liðum eftir liðarnúmeri og málaflokki. Jöfnunarfærslur milli stofnana tengjast engum lið og eru ekki með.</li>
       <li>Áætlanir eru úr fylgiritum fjárlaga og frumvarpa (tvö ár fram í tímann). Fjármálaáætlanir sjálfar eru ekki enn lesnar inn. Fjáraukalög og millifærslur innan ársins eru ekki taldar sér; „Ríkisr. − fjárlög“ sýnir því bæði þær breytingar og frávik í framkvæmd.</li>
@@ -382,7 +382,7 @@
       <li>Fast verðlag {{ base_year }}: vísitala neysluverðs (Hagstofa, VIS01000), launavísitala (LAU04200/LAU04000) eða vísitala launa ríkisstarfsmanna (LAU04003), ársmeðaltöl; {{ base_year }} er meðaltal þess sem liðið er af árinu. Ár eftir {{ base_year }} eru ekki verðleiðrétt.</li>
       <li>Blanda: vegið meðaltal breytinga, þar sem valið hlutfall kostnaðar fylgir launavísitölu og afgangurinn vísitölu neysluverðs, líkt og verðlags- og launabætur eru reiknaðar í fjárlögum.</li>
       <li>Gildi sem stangast augljóslega á við aðrar heimildir eru skráð sem villur í <code>reference/rikisfjarmal/fylgirit_villur.csv</code> og þeim sleppt.</li>
-      <li>Fylgirit með fjárlögum 2022 og frumvarpi 2025 (og hluti frumvarps 2024) eru á sniði sem ekki tekst að lesa. Frumvarp 2020 vantar.</li>
+      <li>Fylgirit fyrir 2017 og frumvarp 2020 vantar. Í fjárlögum 2022 (Stjórnartíðindi) er ein síða aðeins með þremur dálkum, svo áætlun 2023–2024 vantar fyrir 07-831.</li>
       {% if view == "yfirlit" %}<li><a href="{{ keep({}) }}{{ '&' if '?' in keep({}) else '?' }}format=csv">Sækja töfluna sem CSV</a></li>{% endif %}
     </ul>
     <details style="margin-top:8px">

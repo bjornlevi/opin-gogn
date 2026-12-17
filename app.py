@@ -350,6 +350,10 @@ def _fjarheimildir_db(path: str, villur: str, rr: str, _stamp: tuple) -> duckdb.
         FROM heim GROUP BY ALL
     """)
     forgangur = " ".join(f"WHEN '{t}' THEN {n}" for t, n in TEGUND_FORGANGUR.items())
+    # Ár sem ríkisreikningur (heilt ár) nær yfir: hann einn gildir. Liður sem ekki er
+    # í ríkisreikningi það ár fær ekki tölu úr fjárlögum/áætlun, því þá væri tvítalið
+    # (stofnun undir nýju númeri/heiti, t.d. Hugverkastofa 17-515 → 02-232) eða talið
+    # fé sem aldrei var gjaldfært sem slíkt (varasjóðir, dreift á aðra liði).
     con.execute(f"""
         CREATE TABLE stada AS
         SELECT lkey, ar, tegund, skjal_ar, utgafa, varaleid, upphaed FROM (
@@ -358,6 +362,8 @@ def _fjarheimildir_db(path: str, villur: str, rr: str, _stamp: tuple) -> duckdb.
                 ORDER BY CASE tegund {forgangur} END, varaleid, skjal_ar DESC,
                          (utgafa = 'fjarlog') DESC) AS rn
             FROM heim_lidir
+            WHERE tegund = 'rikisreikningur'
+               OR ar NOT IN (SELECT DISTINCT ar FROM heim_lidir WHERE tegund = 'rikisreikningur')
         ) WHERE rn = 1
     """)
     con.execute("""
@@ -387,7 +393,8 @@ def load_fjarheimildir(path: Path = FYLGIRIT, villur: Path = FYLGIRIT_VILLUR,
       frumvarp, fjárlög, ríkisreikningur), á viðfangastigi; `varaleid` merkir fjárlög tekin
       úr fylgiriti næsta árs þegar fylgirit samþykktra fjárlaga vantar.
     - `heim_lidir`: sama, lagt saman á lið.
-    - `stada`: besta heimild per (lið, ár): ríkisreikningur → fjárlög → frumvarp → áætlun.
+    - `stada`: besta heimild per (lið, ár): ríkisreikningur → fjárlög → frumvarp → áætlun;
+      ár sem ríkisreikningur nær yfir nota hann eingöngu.
     - `lysing`: nýjustu heiti og númer per lið; `f`: öll hrágildi fylgirita (með `villa`).
     Byggt einu sinni og geymt þar til skrárnar breytast; skilar bendli (cursor) per kall.
     """
